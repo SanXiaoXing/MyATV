@@ -5,7 +5,7 @@ struct PlatformView: View {
 
     var body: some View {
         switch platform {
-        case .douyin: DouyinView()
+        case .douyin: DouTVShelf()
         case .hongguo: HongguoView()
         case .renren: RenrenView()
         case .tvbox: TVBoxView()

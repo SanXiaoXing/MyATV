@@ -1,0 +1,2389 @@
+import AVFoundation
+import Combine
+import DouTVCore
+import SwiftUI
+import UIKit
+
+@MainActor
+final class TVFeedUIState: ObservableObject {
+    @Published var showComments = false
+    @Published var showAuthor = false
+    @Published var showMore = false
+    @Published var showLogin = false
+    @Published var authorPanelItem: FeedItem?
+    @Published var authorPanelActivation = 0
+    var authorPanelCache: TVAuthorPanelCache?
+
+    func reset() {
+        showComments = false
+        showAuthor = false
+        showMore = false
+        showLogin = false
+        authorPanelItem = nil
+        authorPanelActivation = 0
+        authorPanelCache = nil
+    }
+}
+
+enum TVFeedPresentationMode {
+    case feed
+    case authorPlayback
+}
+
+struct TVFeedScreen: View {
+    @ObservedObject var model: FeedViewModel
+    @ObservedObject private var playback: PlaybackController
+    @ObservedObject var uiState: TVFeedUIState
+    let presentationMode: TVFeedPresentationMode
+    let preferredFocusNamespace: Namespace.ID
+    let prefersDefaultFocus: Bool
+    let navigationVisible: Bool
+    let onShowNavigation: () -> Void
+    let onOpenRecommendations: () -> Void
+    let onExitRoot: (() -> Void)?
+    @Environment(\.resetFocus) private var resetFocus
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var focused: TVFocusTarget?
+    @FocusState private var channelActionFocused: Bool
+    @State private var lastActionRailTarget: TVFocusTarget?
+    @State private var showBufferingIndicator = false
+    @State private var bufferingIndicatorTask: Task<Void, Never>?
+    @State private var pagingLocked = false
+    @State private var seekFeedback: String?
+    @State private var seekFeedbackTask: Task<Void, Never>?
+    @State private var activeHoldDirection: FeedDirection?
+    @State private var holdSpeed = HoldSeekSpeed()
+    @State private var holdCycleTask: Task<Void, Never>?
+    @State private var horizontalTapTask: Task<Void, Never>?
+    @State private var pendingHorizontalDirection: FeedDirection?
+    @State private var pendingHorizontalTapCount = 0
+    @State private var lastQueuedHorizontalAt: TimeInterval = 0
+    @State private var progressTouchActive = false
+    @State private var progressPanStartTime: Double?
+    @State private var progressPanPreviewTime: Double?
+    @State private var progressTrackWidth: CGFloat = 0
+    @State private var navigationReopenBlockedUntil: TimeInterval = 0
+    @State private var feedFocusRequestGeneration = 0
+    @State private var playbackFocusSurfaceGeneration = 0
+    @State private var playPauseRouter = ShortsPlayPauseRouter()
+    @State private var playbackFeedback: PlaybackFeedback?
+    @State private var playbackFeedbackTask: Task<Void, Never>?
+    @State private var progressHint: String?
+    @State private var progressHintTask: Task<Void, Never>?
+    @State private var progressFocusTask: Task<Void, Never>?
+    @FocusState private var playbackRecoveryFocused: PlaybackRecoveryFocus?
+    private let trailingPanelWidth = TVDesign.trailingPanelWidth
+    private let focusRouter = FocusRouter()
+
+    private struct PlaybackFeedback: Equatable {
+        let symbol: String
+        let title: String
+    }
+
+    private enum PlaybackRecoveryFocus: Hashable {
+        case retry
+        case next
+    }
+
+    init(
+        model: FeedViewModel,
+        presentationMode: TVFeedPresentationMode = .feed,
+        preferredFocusNamespace: Namespace.ID,
+        prefersDefaultFocus: Bool,
+        navigationVisible: Bool,
+        onShowNavigation: @escaping () -> Void,
+        onOpenRecommendations: @escaping () -> Void,
+        onExitRoot: (() -> Void)? = nil,
+        uiState: TVFeedUIState
+    ) {
+        _model = ObservedObject(wrappedValue: model)
+        _playback = ObservedObject(wrappedValue: model.playback)
+        self.uiState = uiState
+        self.presentationMode = presentationMode
+        self.preferredFocusNamespace = preferredFocusNamespace
+        self.prefersDefaultFocus = prefersDefaultFocus
+        self.navigationVisible = navigationVisible
+        self.onShowNavigation = onShowNavigation
+        self.onOpenRecommendations = onOpenRecommendations
+        self.onExitRoot = onExitRoot
+    }
+
+    private var showComments: Bool {
+        get { uiState.showComments }
+        nonmutating set { uiState.showComments = newValue }
+    }
+
+    private var showAuthor: Bool {
+        get { uiState.showAuthor }
+        nonmutating set { uiState.showAuthor = newValue }
+    }
+
+    private var showMore: Bool {
+        get { uiState.showMore }
+        nonmutating set { uiState.showMore = newValue }
+    }
+
+    private var showLogin: Bool {
+        get { uiState.showLogin }
+        nonmutating set { uiState.showLogin = newValue }
+    }
+
+    private var authorPanelItem: FeedItem? {
+        get { uiState.authorPanelItem }
+        nonmutating set { uiState.authorPanelItem = newValue }
+    }
+
+    private var authorPanelActivation: Int {
+        get { uiState.authorPanelActivation }
+        nonmutating set { uiState.authorPanelActivation = newValue }
+    }
+
+    var body: some View {
+        sidePanelLifecycle
+            .onExitCommand(perform: handleMenuExit)
+    }
+
+    private var feedRoot: some View {
+        ZStack {
+            ambientBackdrop
+            feedContentLayer
+            playbackLeadingIndicatorLayer
+            playbackStatusLayer
+            sidePanelLayer
+            toastLayer
+            progressHintLayer
+            seekFeedbackLayer
+            playbackFeedbackLayer
+        }
+        // Playback overlays live in physical-screen coordinates. Applying the
+        // 60 pt overscan margin explicitly here prevents SwiftUI's inherited
+        // tvOS safe area from doubling top and bottom offsets.
+        .ignoresSafeArea()
+    }
+
+    private var ambientBackdrop: some View {
+        TVAmbientBackdrop(coverURL: ambientCoverURL)
+    }
+
+    private var feedContentLayer: some View {
+        ZStack {
+            playbackLayer
+            if !showAuthor {
+                playbackScrim
+                danmakuOverlay
+                transientFeedContent
+                    .animation(
+                        reduceMotion
+                            ? nil
+                            : .easeOut(duration: 0.16),
+                        value: model.current?.id
+                    )
+            }
+        }
+        .focusSection()
+        .disabled(
+            sidePanelVisible
+                || navigationVisible
+                || model.playback.playbackError != nil
+        )
+        .accessibilityHidden(
+            sidePanelVisible
+                || navigationVisible
+                || model.playback.playbackError != nil
+        )
+    }
+
+    @ViewBuilder
+    private var playbackStatusLayer: some View {
+        if !sidePanelVisible {
+            if let error = model.playback.playbackError {
+                playbackFailureView(error)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    .zIndex(3)
+            } else if isInitialLoading {
+                loadingView
+                    .transition(.opacity)
+                    .zIndex(2)
+            } else if showBufferingIndicator, model.isFeedContentVisible {
+                bufferingBadge
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    .zIndex(2)
+            } else if presentationMode == .authorPlayback,
+                      model.authorPlaybackLoadingMore {
+                authorPaginationBadge
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    .zIndex(2)
+            }
+        }
+    }
+
+    private var playbackLayer: some View {
+        ZStack {
+            if model.isFeedContentVisible {
+                TVPlayerSurface(
+                    player: model.playback.player,
+                    videoGravity: videoGravity
+                )
+                .ignoresSafeArea()
+                .transaction { transaction in
+                    transaction.animation = nil
+                    transaction.disablesAnimations = true
+                }
+
+                playbackFocusSurface
+            }
+        }
+    }
+
+    private var playbackScrim: some View {
+        LinearGradient(
+            stops: [
+                .init(color: .black.opacity(0.42), location: 0),
+                .init(color: .clear, location: 0.22),
+                .init(color: .clear, location: 0.56),
+                .init(color: .black.opacity(0.82), location: 1)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var danmakuOverlay: some View {
+        if model.danmakuEnabled,
+           model.current?.playbackURL != nil,
+           model.playback.playbackError == nil {
+            TVDanmakuOverlay(
+                items: model.danmakuItems,
+                playback: model.playback,
+                density: model.danmakuDensity,
+                playbackRate: Double(model.playbackRate),
+                topInset: TVDesign.topInset
+            )
+            .id(model.current?.id)
+            .ignoresSafeArea()
+        }
+    }
+
+    @ViewBuilder
+    private var playbackLeadingIndicatorLayer: some View {
+        HStack {
+            Image(
+                systemName: presentationMode == .authorPlayback
+                    ? "chevron.backward"
+                    : "line.3.horizontal"
+            )
+            .font(
+                .system(
+                    size: presentationMode == .authorPlayback
+                        ? 26
+                        : TVDesign.bodySize,
+                    weight: .semibold
+                )
+            )
+            .foregroundStyle(.white)
+            .frame(width: 60, height: 60)
+            .background(.ultraThinMaterial, in: Circle())
+            .overlay {
+                Circle().stroke(
+                    Color.white.opacity(TVDesign.glassBorderOpacity),
+                    lineWidth: 1
+                )
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(
+                presentationMode == .authorPlayback
+                    ? "返回作者详情"
+                    : "导航菜单"
+            )
+            .accessibilityValue(
+                presentationMode == .authorPlayback
+                    ? "独立作者作品播放页"
+                    : "使用遥控器菜单键打开"
+            )
+            .accessibilityHint(
+                presentationMode == .authorPlayback
+                    ? "使用菜单键关闭当前播放页"
+                    : "使用菜单键打开或关闭导航"
+            )
+            .accessibilityIdentifier(
+                presentationMode == .authorPlayback
+                    ? "doutv.author.player.back"
+                    : "doutv.navigation.indicator"
+            )
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, TVDesign.videoOverlayInset)
+        .padding(.top, TVDesign.topInset)
+        .frame(
+            maxWidth: .infinity,
+            maxHeight: .infinity,
+            alignment: .topLeading
+        )
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var transientFeedContent: some View {
+        if model.playback.playbackError != nil {
+            EmptyView()
+        } else if model.initialLoadFinished, model.isFeedContentVisible, let item = model.current {
+            feedChrome(item)
+                .id(item.id)
+                .transition(.opacity)
+        } else if let error = model.errorMessage {
+            errorView(error)
+        }
+
+        if let message = model.channelMessage {
+            channelMessageView(message)
+        }
+
+        if model.refreshing,
+           model.initialLoadFinished,
+           model.isFeedContentVisible {
+            refreshStatusBadge
+        } else if model.channelLoading {
+            channelLoadingBadge
+        }
+    }
+
+    private var isInitialLoading: Bool {
+        !model.initialLoadFinished || (model.current == nil && model.loading)
+    }
+
+    @ViewBuilder
+    private var sidePanelLayer: some View {
+        if showMore {
+            GeometryReader { proxy in
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    TVPlaybackMorePanel(
+                        model: model,
+                        onClose: closeMorePanel
+                    )
+                    .frame(
+                        width: trailingPanelWidth,
+                        height: TVDesign.trailingPanelHeight(
+                            for: proxy.size.height
+                        )
+                    )
+                    .clipShape(TVDesign.floatingPageShape)
+                    .padding(TVDesign.trailingPanelScreenInset)
+                }
+                .frame(
+                    maxWidth: .infinity,
+                    maxHeight: .infinity,
+                    alignment: .trailing
+                )
+            }
+            .ignoresSafeArea()
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+            .zIndex(3)
+        } else if showComments {
+            GeometryReader { proxy in
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    TVCommentsPanel(model: model, onClose: {
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            showComments = false
+                        }
+                    })
+                    .frame(
+                        width: trailingPanelWidth,
+                        height: TVDesign.trailingPanelHeight(
+                            for: proxy.size.height
+                        )
+                    )
+                    .clipShape(TVDesign.floatingPageShape)
+                    .overlay {
+                        Color.clear
+                            .frame(
+                                width: trailingPanelWidth,
+                                height: TVDesign.trailingPanelHeight(
+                                    for: proxy.size.height
+                                )
+                            )
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("评论与弹幕边栏")
+                            .accessibilityIdentifier("doutv.comments.panel.frame")
+                    }
+                    .padding(TVDesign.trailingPanelScreenInset)
+                }
+                .frame(
+                    maxWidth: .infinity,
+                    maxHeight: .infinity,
+                    alignment: .trailing
+                )
+            }
+            .ignoresSafeArea()
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+            .zIndex(2)
+        } else if showAuthor,
+                  let item = authorPanelItem,
+                  let cache = uiState.authorPanelCache {
+            authorPanelLayer(item, cache: cache)
+        }
+    }
+
+    private func authorPanelLayer(
+        _ item: FeedItem,
+        cache: TVAuthorPanelCache
+    ) -> some View {
+        ZStack(alignment: .trailing) {
+            GeometryReader { proxy in
+                TVAuthorPanel(
+                    model: model,
+                    item: item,
+                    onClose: closeAuthorPanel,
+                    cache: cache,
+                    focusesCurrentWorkOnOpen: presentationMode
+                        == .authorPlayback,
+                    activationToken: authorPanelActivation,
+                    isPresented: showAuthor
+                )
+                .frame(
+                    width: TVDesign.trailingPanelWidth,
+                    height: TVDesign.trailingPanelHeight(
+                        for: proxy.size.height
+                    )
+                )
+                .padding(TVDesign.trailingPanelScreenInset)
+                .frame(
+                    maxWidth: .infinity,
+                    maxHeight: .infinity,
+                    alignment: .trailing
+                )
+            }
+        }
+        .frame(
+            maxWidth: .infinity,
+            maxHeight: .infinity,
+            alignment: .trailing
+        )
+        .ignoresSafeArea()
+        .transition(.move(edge: .trailing).combined(with: .opacity))
+        .zIndex(2)
+    }
+
+    @ViewBuilder
+    private var toastLayer: some View {
+        if let toast = model.toast {
+            toastView(toast)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    @ViewBuilder
+    private var progressHintLayer: some View {
+        if let progressHint,
+           !sidePanelVisible,
+           !isInitialLoading,
+           !model.refreshing,
+           !model.channelLoading,
+           !showBufferingIndicator,
+           model.playback.playbackError == nil {
+            progressHintView(progressHint)
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                .zIndex(4)
+        }
+    }
+
+    @ViewBuilder
+    private var seekFeedbackLayer: some View {
+        if let seekFeedback {
+            seekFeedbackView(seekFeedback)
+                .transition(.scale(scale: 0.94).combined(with: .opacity))
+                .zIndex(4)
+        }
+    }
+
+    private var feedShell: some View {
+        feedRoot
+        .animation(.easeOut(duration: 0.2), value: model.toast)
+        .defaultFocus($focused, .playback)
+    }
+
+    private var feedInteractionLifecycle: some View {
+        feedShell
+        .overlay {
+            TVRemoteInputObserver(
+                isActive: presentationMode == .authorPlayback
+                    || model.authorPlaybackContext == nil,
+                captureDirectionalPresses: {
+                    model.progressVisible
+                        && focused == .progress
+                        && !progressTouchActive
+                        && !showComments
+                        && !showAuthor
+                        && !showMore
+                        && !showLogin
+                        && model.playback.playbackError == nil
+                },
+                onDirectionBegan: handleDirectionalPressBegan,
+                onHoldBegan: handleDirectionalHoldBegan,
+                onDirectionEnded: handleDirectionalPressEnded,
+                captureHorizontalPans: {
+                    model.progressVisible
+                        && focused == .progress
+                        && !showComments
+                        && !showAuthor
+                        && !showMore
+                        && !showLogin
+                        && model.playback.playbackError == nil
+                },
+                onHorizontalPanBegan: handleProgressPanBegan,
+                onHorizontalPanChanged: handleProgressPanChanged,
+                onHorizontalPanEnded: handleProgressPanEnded
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+        }
+        .onAppear {
+            requestFeedFocus()
+        }
+        .onPlayPauseCommand {
+            handlePlayPauseCommand()
+        }
+        .onChange(of: focused) { _, target in
+            guard let target else {
+                return
+            }
+            if isActionRailTarget(target) {
+                lastActionRailTarget = target
+            }
+            guard target != .playback else { return }
+            model.playerProgressUserInteracted()
+        }
+        .onChange(of: navigationVisible) { wasVisible, isVisible in
+            guard wasVisible, !isVisible else { return }
+            model.hidePlayerProgress()
+            requestFeedFocus(preferProgressWhenVisible: false)
+        }
+        .onChange(of: model.progressVisible) { _, visible in
+            if !visible, !showComments, !showAuthor, !showMore {
+                progressFocusTask?.cancel()
+                progressFocusTask = nil
+                if focused == .progress {
+                    focused = .playback
+                }
+            }
+        }
+        .onChange(of: model.progressAutoHideRequest) { _, _ in
+            autoHideProgress()
+        }
+        .onChange(of: playback.isBuffering, initial: true) { _, buffering in
+            scheduleBufferingIndicator(buffering)
+        }
+        .onChange(of: playback.playbackError) { _, error in
+            handlePlaybackErrorChange(error)
+        }
+        .onChange(of: model.initialLoadFinished) { _, finished in
+            if finished, model.current != nil, model.channelMessage == nil {
+                requestFeedFocus()
+            }
+        }
+        .onDisappear {
+            bufferingIndicatorTask?.cancel()
+            playbackFeedbackTask?.cancel()
+            horizontalTapTask?.cancel()
+            progressFocusTask?.cancel()
+            progressHintTask?.cancel()
+        }
+    }
+
+    private var feedPresentationLifecycle: some View {
+        feedInteractionLifecycle
+        .task(id: model.current?.id) {
+            guard
+                let item = model.current,
+                model.isFeedContentVisible
+            else {
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(450))
+            guard
+                !Task.isCancelled,
+                model.current?.id == item.id,
+                model.isFeedContentVisible
+            else {
+                return
+            }
+            prefetchAuthorPanelData(for: item)
+        }
+        .onChange(of: model.current?.id) { _, _ in
+            guard
+                !showAuthor,
+                !showMore,
+                model.isFeedContentVisible,
+                model.playback.playbackError == nil
+            else {
+                return
+            }
+            DispatchQueue.main.async {
+                requestFeedFocus()
+            }
+        }
+        .onChange(of: model.channelMessage) { _, _ in
+            requestFeedFocus()
+        }
+        .onChange(of: model.channelLoading) { _, loading in
+            if !loading {
+                requestFeedFocus()
+            }
+        }
+        .onChange(of: showLogin) { _, shown in
+            if shown {
+                model.beginCover()
+            } else {
+                model.endCover()
+            }
+        }
+        .fullScreenCover(
+            isPresented: Binding(
+                get: { showLogin },
+                set: { showLogin = $0 }
+            ),
+            onDismiss: {
+                model.endCover()
+                Task {
+                    await model.reloadAfterLoginIfNeeded()
+                    requestFeedFocus()
+                }
+            }
+        ) {
+            TVLoginView(model: model, login: model.login)
+        }
+        #if DEBUG
+        .task {
+            guard
+                presentationMode == .feed,
+                model.authorPlaybackContext == nil,
+                ProcessInfo.processInfo.environment[
+                    "DOUTV_UI_OPEN_AUTHOR"
+                ] == "1"
+            else {
+                return
+            }
+            for _ in 0..<30 {
+                if model.current != nil { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard !Task.isCancelled, model.current != nil else { return }
+            if let current = model.current {
+                openAuthorPanel(current)
+            }
+        }
+        #endif
+    }
+
+    private var sidePanelLifecycle: some View {
+        feedPresentationLifecycle
+        .onChange(of: showComments) { _, shown in
+            if shown {
+                model.hidePlayerProgress()
+                focused = .playback
+            } else {
+                restorePlaybackFocus()
+            }
+        }
+        .onChange(of: showAuthor) { _, shown in
+            if shown {
+                model.hidePlayerProgress()
+                focused = .playback
+            } else {
+                // Author playback temporarily covers this entire root view.
+                // closeAuthorPanel owns the reintroduction of playback focus
+                // after the covered root is interactive again.
+                model.hidePlayerProgress()
+            }
+        }
+        .onChange(of: showMore) { _, shown in
+            if shown {
+                model.hidePlayerProgress()
+                focused = .playback
+            } else {
+                restorePlaybackFocus()
+            }
+        }
+    }
+
+    private var ambientCoverURL: URL? {
+        if model.selectedChannel == .live {
+            return model.currentLiveRoom?.cover.flatMap(URL.init(string:))
+        }
+        guard model.isFeedContentVisible else { return nil }
+        return model.current?.coverURL
+    }
+
+    private var videoGravity: AVLayerVideoGravity {
+        switch ShortsVideoPresentationPolicy.presentation(
+            authorDetailVisible: showAuthor
+        ) {
+        case .fitCompleteFrame:
+            return .resizeAspect
+        case .fillAuthorBackdrop:
+            return .resizeAspectFill
+        }
+    }
+
+    @ViewBuilder
+    private func feedChrome(_ item: FeedItem) -> some View {
+        ZStack {
+            GeometryReader { proxy in
+                ZStack {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            metadata(item)
+                                .frame(
+                                    maxWidth: min(
+                                        920,
+                                        proxy.size.width * 0.60
+                                    ),
+                                    alignment: .leading
+                                )
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, TVDesign.videoOverlayInset)
+                        .padding(
+                            .top,
+                            TVPlaybackChromeMetrics.metadataTopPadding
+                        )
+                        .padding(.bottom, TVDesign.safeAreaInset)
+                        .frame(
+                            maxWidth: .infinity,
+                            alignment: .leading
+                        )
+                        .offset(
+                            y: model.progressVisible
+                                ? -TVPlaybackChromeMetrics.metadataProgressLift
+                                : 0
+                        )
+                        .animation(
+                            reduceMotion
+                                ? nil
+                                : .easeInOut(duration: 0.2),
+                            value: model.progressVisible
+                        )
+                    }
+
+                    actionRail(item)
+                        .frame(width: TVDesign.actionRailWidth)
+                        .padding(.trailing, TVDesign.videoOverlayInset)
+                        .padding(.bottom, 178)
+                        .frame(
+                            maxWidth: .infinity,
+                            maxHeight: .infinity,
+                            alignment: .bottomTrailing
+                        )
+
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            if model.progressVisible {
+                progressChrome(item)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private var playbackFocusSurface: some View {
+        Button(action: activateCurrentContent) {
+            Color.clear
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(TVPlaybackFocusButtonStyle())
+        .focused($focused, equals: .playback)
+        .id(playbackFocusSurfaceGeneration)
+        .prefersDefaultFocus(prefersDefaultFocus, in: preferredFocusNamespace)
+        .onMoveCommand(perform: handlePlaybackSurfaceMove)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
+        .accessibilityLabel("短视频画面")
+        .accessibilityValue(
+            [
+                model.current?.desc,
+                model.isPlaying ? "播放中" : "已暂停"
+            ]
+            .compactMap { $0 }
+            .joined(separator: "，")
+        )
+        .accessibilityHint(playbackAccessibilityHint)
+        .accessibilityIdentifier("doutv.playback")
+    }
+
+    private func metadata(_ item: FeedItem) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("@\(item.author.name)")
+                .font(.system(size: TVDesign.bodySize, weight: .semibold))
+                .foregroundStyle(.white)
+
+            Text(item.desc)
+                .font(.system(size: TVDesign.itemTitleSize, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(3)
+                .lineSpacing(5)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .shadow(color: .black.opacity(0.7), radius: 8, y: 3)
+                .accessibilityIdentifier("doutv.title")
+
+            HStack(spacing: 18) {
+                Label(
+                    item.music.isEmpty ? "原声" : item.music,
+                    systemImage: "music.note"
+                )
+                    .lineLimit(1)
+                    .accessibilityIdentifier("doutv.music")
+                if item.isAd == true {
+                    Text("广告")
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(.white.opacity(0.16), in: Capsule())
+                }
+            }
+            .font(.system(size: TVDesign.secondarySize, weight: .medium))
+            .foregroundStyle(TVDesign.secondaryText)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, 2)
+        .shadow(color: .black.opacity(0.72), radius: 10, y: 4)
+    }
+
+    private func actionRail(_ item: FeedItem) -> some View {
+        VStack(spacing: TVDesign.controlSpacing) {
+            authorButton(item)
+
+            actionButton(
+                title: FeedFormatting.compactCount(item.stats.digg + (isLiked ? 1 : 0)),
+                symbol: isLiked ? "heart.fill" : "heart",
+                tint: isLiked ? TVDesign.accent : .white,
+                identifier: "doutv.action.like",
+                focusTarget: .like,
+                accessibilityLabel: isLiked
+                    ? "取消点赞，\(FeedFormatting.compactCount(item.stats.digg + 1)) 个赞"
+                    : "点赞，\(FeedFormatting.compactCount(item.stats.digg)) 个赞"
+            ) {
+                if model.isLoggedIn {
+                    model.toggleLike()
+                } else {
+                    showLogin = true
+                }
+            }
+
+            actionButton(
+                title: FeedFormatting.compactCount(item.stats.collect + (isCollected ? 1 : 0)),
+                symbol: isCollected ? "bookmark.fill" : "bookmark",
+                tint: isCollected ? Color.yellow : .white,
+                identifier: "doutv.action.collect",
+                focusTarget: .collect,
+                accessibilityLabel: isCollected ? "取消收藏" : "收藏"
+            ) {
+                if model.isLoggedIn {
+                    model.toggleCollect()
+                } else {
+                    showLogin = true
+                }
+            }
+
+            actionButton(
+                title: FeedFormatting.compactCount(item.stats.comment),
+                symbol: "text.bubble.fill",
+                tint: .white,
+                identifier: "doutv.action.comments",
+                focusTarget: .comments,
+                accessibilityLabel: "评论，\(FeedFormatting.compactCount(item.stats.comment)) 条"
+            ) {
+                showComments = true
+                Task { await model.loadComments() }
+            }
+
+            actionButton(
+                title: "更多",
+                symbol: "ellipsis",
+                tint: .white,
+                identifier: "doutv.action.more",
+                focusTarget: .more,
+                accessibilityLabel: "更多播放操作"
+            ) {
+                showMore = true
+            }
+        }
+        .padding(.vertical, 8)
+        .focusSection()
+    }
+
+    private func authorButton(_ item: FeedItem) -> some View {
+        Button {
+            openAuthorPanel(item)
+        } label: {
+            TVRemoteImage(
+                url: item.author.avatar.flatMap(URL.init(string:)),
+                loadedAccessibilityIdentifier: "doutv.action.author.image"
+            ) {
+                Circle()
+                    .fill(.white.opacity(0.16))
+                    .overlay {
+                        Text(String(item.author.name.prefix(1)))
+                            .font(.system(size: 26, weight: .bold))
+                            .accessibilityIdentifier(
+                                "doutv.action.author.initial"
+                            )
+                    }
+            }
+            .frame(width: 64, height: 64)
+            .clipShape(Circle())
+            .overlay {
+                Circle().stroke(Color.white.opacity(0.72), lineWidth: 2)
+            }
+            .foregroundStyle(.white)
+            .frame(width: TVDesign.actionRailWidth, alignment: .trailing)
+            .frame(minHeight: TVDesign.actionRailTargetHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TVRemoteLikeButtonStyle())
+        .focused($focused, equals: .author)
+        .onMoveCommand { direction in
+            handleActionRailMove(from: .author, direction: direction)
+        }
+        .onExitCommand(perform: handleActionRailMenu)
+        .accessibilityLabel("\(item.author.name) 的头像，按下查看作者详情")
+        .accessibilityIdentifier("doutv.action.author")
+    }
+
+    private func actionButton(
+        title: String,
+        symbol: String,
+        tint: Color,
+        identifier: String,
+        focusTarget: TVFocusTarget,
+        accessibilityLabel: String,
+        buttonWidth: CGFloat = TVDesign.actionRailWidth,
+        minHeight: CGFloat = TVDesign.actionRailTargetHeight,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 7) {
+                Image(systemName: symbol)
+                    .font(.system(size: 26, weight: .semibold))
+                    .frame(width: 56, height: 56)
+                    .background(Color.black.opacity(0.34), in: Circle())
+                    .overlay {
+                        Circle().stroke(Color.white.opacity(0.16), lineWidth: 1)
+                    }
+                Text(title)
+                    .font(.system(size: TVDesign.secondarySize, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(tint)
+            .frame(width: buttonWidth, alignment: .trailing)
+            .frame(minHeight: minHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TVRemoteLikeButtonStyle())
+        .focused($focused, equals: focusTarget)
+        .onMoveCommand { direction in
+            handleActionRailMove(from: focusTarget, direction: direction)
+        }
+        .onExitCommand(perform: handleActionRailMenu)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func progressChrome(_ item: FeedItem) -> some View {
+        let playbackDuration = model.playback.duration
+        let total = playbackDuration.isFinite && playbackDuration > 0
+            ? playbackDuration
+            : item.duration
+        let displayedTime = progressPanPreviewTime ?? model.playback.currentTime
+        let progress = total > 0
+            ? min(max(displayedTime / total, 0), 1)
+            : model.progress
+        let isProgressFocused = focused == .progress
+        return VStack(spacing: 0) {
+            Spacer(minLength: 0)
+
+            VStack(spacing: TVProgressChromeMetrics.statusSpacing) {
+                GeometryReader { proxy in
+                    let trackWidth = max(
+                        proxy.size.width
+                            - TVProgressChromeMetrics.trackHorizontalInset * 2,
+                        0
+                    )
+                    let trackHeight = isProgressFocused
+                        ? TVProgressChromeMetrics.focusedTrackHeight
+                        : TVProgressChromeMetrics.trackHeight
+                    let thumbLeading = min(
+                        max(
+                            trackWidth * progress
+                                - TVProgressChromeMetrics.thumbSize / 2,
+                            0
+                        ),
+                        max(
+                            trackWidth
+                                - TVProgressChromeMetrics.thumbSize,
+                            0
+                        )
+                    )
+
+                    Button(action: {}) {
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(
+                                    Color.white.opacity(
+                                        isProgressFocused ? 0.32 : 0.24
+                                    )
+                                )
+                                .frame(width: trackWidth, height: trackHeight)
+                            Capsule()
+                                .fill(Color.blue)
+                                .frame(
+                                    width: trackWidth * progress,
+                                    height: trackHeight
+                                )
+                            if isProgressFocused {
+                                Circle()
+                                    .fill(Color.blue)
+                                    .frame(
+                                        width: TVProgressChromeMetrics.thumbSize,
+                                        height: TVProgressChromeMetrics.thumbSize
+                                    )
+                                    .offset(x: thumbLeading)
+                                    .shadow(
+                                        color: .black.opacity(0.4),
+                                        radius: 6,
+                                        y: 2
+                                    )
+                            }
+                        }
+                        .frame(
+                            width: trackWidth,
+                            height: TVProgressChromeMetrics.focusedTrackHeight
+                        )
+                        .padding(
+                            .horizontal,
+                            TVProgressChromeMetrics.trackHorizontalInset
+                        )
+                        .padding(
+                            .vertical,
+                            TVProgressChromeMetrics.trackVerticalInset
+                        )
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(TVProgressFocusButtonStyle())
+                    .focused($focused, equals: .progress)
+                    .onMoveCommand(perform: handleProgressMove)
+                    .onAppear {
+                        progressTrackWidth = trackWidth
+                    }
+                    .onChange(of: trackWidth) { _, width in
+                        progressTrackWidth = width
+                    }
+                    .accessibilityLabel("播放进度 \(Int(progress * 100))%")
+                    .accessibilityValue(
+                        "\(FeedFormatting.duration(displayedTime))，" +
+                        "\(model.isPlaying ? "播放中" : "已暂停")"
+                    )
+                    .accessibilityHint("左右快退快进，触摸面拖动预览时间并在松手后定位，上下切换到右侧操作按钮")
+                    .accessibilityIdentifier("doutv.progress")
+                }
+                .frame(height: TVProgressChromeMetrics.frameHeight)
+
+                HStack(spacing: 12) {
+                    Image(
+                        systemName: model.playback.playbackError != nil
+                            ? "exclamationmark.triangle.fill"
+                            : (model.isPlaying ? "pause.fill" : "play.fill")
+                    )
+                    .font(.system(size: 25, weight: .bold))
+                    Text(model.isPlaying ? "播放中" : "已暂停")
+                        .font(
+                            .system(
+                                size: TVDesign.secondarySize,
+                                weight: .semibold
+                            )
+                        )
+                        .accessibilityIdentifier("doutv.progress.status")
+                    Text(FeedFormatting.duration(displayedTime))
+                        .accessibilityIdentifier("doutv.progress.current-time")
+                    Spacer()
+                    Text(FeedFormatting.duration(total))
+                }
+                .font(.system(size: TVDesign.secondarySize, weight: .medium))
+                .foregroundStyle(TVDesign.secondaryText)
+            }
+            .padding(.horizontal, TVDesign.videoOverlayInset)
+            .padding(.bottom, TVProgressChromeMetrics.bottomPadding)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(alignment: .bottom) {
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.44)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 220)
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private var loadingView: some View {
+        VStack(spacing: 24) {
+            ProgressView()
+                .controlSize(.large)
+                .tint(.white)
+            Text("正在连接抖音")
+                .font(.system(size: TVDesign.bodySize, weight: .medium))
+                .foregroundStyle(TVDesign.secondaryText)
+        }
+        .accessibilityIdentifier("doutv.loading")
+    }
+
+    private var bufferingBadge: some View {
+        VStack(spacing: 14) {
+            ProgressView()
+                .controlSize(.large)
+                .tint(.white)
+            Text("正在加载视频")
+                .font(.system(size: TVDesign.bodySize, weight: .semibold))
+        }
+        .padding(.horizontal, 34)
+        .padding(.vertical, 26)
+        .tvFrostedPanel(
+            shape: AnyShape(
+                RoundedRectangle(
+                    cornerRadius: 26,
+                    style: .continuous
+                )
+            ),
+            elevated: true
+        )
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在加载视频")
+        .accessibilityIdentifier("doutv.playback.buffering")
+    }
+
+    private func playbackFailureView(_ message: String) -> some View {
+        VStack(spacing: 22) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 48, weight: .semibold))
+                .foregroundStyle(.orange)
+            Text("当前视频无法播放")
+                .font(.system(size: TVDesign.titleSize, weight: .bold))
+            Text(message)
+                .font(.system(size: TVDesign.bodySize, weight: .medium))
+                .foregroundStyle(TVDesign.secondaryText)
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+                .frame(maxWidth: 720)
+
+            HStack(spacing: 16) {
+                Button("重试") {
+                    model.primaryPlaybackAction()
+                    playbackRecoveryFocused = nil
+                }
+                .buttonStyle(TVFocusableCapsuleStyle())
+                .focused($playbackRecoveryFocused, equals: .retry)
+                .accessibilityIdentifier("doutv.playback.retry")
+
+                Button("下一条") {
+                    playbackRecoveryFocused = nil
+                    advanceShort(.next)
+                }
+                .buttonStyle(TVFocusableCapsuleStyle())
+                .focused($playbackRecoveryFocused, equals: .next)
+                .accessibilityIdentifier("doutv.playback.next")
+            }
+        }
+        .padding(44)
+        .tvFrostedPanel(
+            shape: TVDesign.floatingPageShape,
+            elevated: true
+        )
+        .focusSection()
+        .defaultFocus($playbackRecoveryFocused, .retry)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("doutv.playback.failure")
+    }
+
+    private func errorView(_ message: String) -> some View {
+        VStack(spacing: 26) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.system(size: 54, weight: .light))
+                .foregroundStyle(TVDesign.secondaryText)
+            Text("暂时无法加载推荐")
+                .font(.system(size: TVDesign.titleSize, weight: .bold))
+            Text(message)
+                .font(.system(size: TVDesign.bodySize, weight: .regular))
+                .foregroundStyle(TVDesign.secondaryText)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 720)
+            HStack(spacing: 18) {
+                Button("重试") {
+                    Task { await model.retry() }
+                }
+                .buttonStyle(TVFocusableCapsuleStyle())
+                .accessibilityIdentifier("doutv.retry")
+            }
+        }
+        .padding(58)
+        .tvFrostedPanel(shape: TVDesign.floatingPageShape, elevated: true)
+    }
+
+    private func channelMessageView(_ message: String) -> some View {
+        VStack(spacing: 24) {
+            Image(systemName: model.selectedChannel == .live ? "dot.radiowaves.left.and.right" : "person.2.fill")
+                .font(.system(size: 42, weight: .light))
+            Text(message)
+                .font(.system(size: TVDesign.bodySize, weight: .medium))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(TVDesign.secondaryText)
+                .frame(maxWidth: 700)
+            HStack(spacing: 16) {
+                if model.requiresFollowingLogin {
+                    Button("登录抖音") {
+                        showLogin = true
+                    }
+                    .buttonStyle(TVFocusableCapsuleStyle())
+                    .focused($channelActionFocused)
+                    .accessibilityIdentifier("doutv.channel.login")
+                } else if model.selectedChannel == .following {
+                    Button("重试") {
+                        Task { await model.retryFollowing() }
+                    }
+                    .buttonStyle(TVFocusableCapsuleStyle())
+                    .focused($channelActionFocused)
+                    .accessibilityIdentifier("doutv.channel.retry")
+                }
+
+                if model.selectedChannel == .following {
+                    Button("返回推荐") {
+                        onOpenRecommendations()
+                    }
+                    .buttonStyle(TVFocusableCapsuleStyle())
+                    .accessibilityIdentifier("doutv.channel.recommended")
+                }
+            }
+        }
+        .padding(52)
+        .tvFrostedPanel(shape: TVDesign.floatingPageShape, elevated: true)
+    }
+
+    private func toastView(_ text: String) -> some View {
+        VStack {
+            Spacer()
+            Text(text)
+                .font(.system(size: TVDesign.secondarySize, weight: .semibold))
+                .padding(.horizontal, 24)
+                .padding(.vertical, 14)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.bottom, TVDesign.safeAreaInset)
+        }
+        .allowsHitTesting(false)
+        .accessibilityIdentifier("doutv.toast")
+    }
+
+    private func progressHintView(_ text: String) -> some View {
+        VStack {
+            Text(text)
+                .font(
+                    .system(
+                        size: TVDesign.secondarySize,
+                        weight: .semibold
+                    )
+                )
+                .foregroundStyle(.white)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 14)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.top, TVDesign.topInset)
+                .accessibilityLabel(text)
+                .accessibilityIdentifier("doutv.progress.hint")
+            Spacer()
+        }
+    }
+
+    private func seekFeedbackView(_ text: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: text.hasPrefix("快退") ? "gobackward.10" : "goforward.10")
+                .font(.system(size: 42, weight: .semibold))
+            Text(text)
+                .font(.system(size: 25, weight: .semibold))
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 34)
+        .padding(.vertical, 24)
+        .tvFrostedPanel(
+            shape: AnyShape(
+                RoundedRectangle(
+                    cornerRadius: 24,
+                    style: .continuous
+                )
+            ),
+            elevated: true
+        )
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+        .accessibilityIdentifier("doutv.seek.feedback")
+    }
+
+    private var channelLoadingBadge: some View {
+        VStack {
+            HStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(model.selectedChannel == .live ? "正在进入直播" : "正在加载关注流")
+            }
+            .font(.system(size: TVDesign.secondarySize, weight: .semibold))
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
+            .background(.ultraThinMaterial, in: Capsule())
+            .padding(.top, 122)
+            Spacer()
+        }
+        .allowsHitTesting(false)
+        .accessibilityIdentifier("doutv.channel.loading")
+    }
+
+    private var refreshStatusBadge: some View {
+        VStack {
+            HStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在刷新视频")
+            }
+            .font(.system(size: TVDesign.secondarySize, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
+            .tvFrostedPanel(
+                shape: AnyShape(Capsule()),
+                elevated: true
+            )
+            .padding(.top, TVDesign.topInset)
+            Spacer()
+        }
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在刷新视频")
+        .accessibilityIdentifier("doutv.refresh.status")
+    }
+
+    private var authorPaginationBadge: some View {
+        VStack {
+            HStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在加载该作者作品")
+            }
+            .font(.system(size: TVDesign.secondarySize, weight: .semibold))
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
+            .tvFrostedPanel(
+                shape: AnyShape(Capsule()),
+                elevated: true
+            )
+            .padding(.top, TVDesign.topInset)
+            Spacer()
+        }
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在加载该作者作品")
+        .accessibilityIdentifier("doutv.author.player.loading-more")
+    }
+
+    @ViewBuilder
+    private var playbackFeedbackLayer: some View {
+        if let playbackFeedback, !sidePanelVisible {
+            VStack(spacing: 12) {
+                Image(systemName: playbackFeedback.symbol)
+                    .font(.system(size: 46, weight: .semibold))
+                Text(playbackFeedback.title)
+                    .font(.system(size: TVDesign.bodySize, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 38)
+            .padding(.vertical, 26)
+            .tvFrostedPanel(
+                shape: AnyShape(
+                    RoundedRectangle(
+                        cornerRadius: 26,
+                        style: .continuous
+                    )
+                ),
+                elevated: true
+            )
+            .transition(.scale(scale: 0.94).combined(with: .opacity))
+            .zIndex(5)
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(playbackFeedback.title)
+            .accessibilityIdentifier("doutv.playback.state")
+        }
+    }
+
+    private var isLiked: Bool {
+        model.current.map { model.liked.contains($0.id) } ?? false
+    }
+
+    private var isCollected: Bool {
+        model.current.map { model.collected.contains($0.id) } ?? false
+    }
+
+    private var sidePanelVisible: Bool {
+        showComments || showAuthor || showMore
+    }
+
+    private var playbackAccessibilityHint: String {
+        if presentationMode == .authorPlayback {
+            return "上下只切换该作者的作品，左右移动到右侧操作按钮；按选择键打开进度条，进度条上左右快退快进，菜单键先返回视频，再次按下返回作者详情"
+        }
+        return "上下切换视频，右键进入右侧操作按钮；按选择键打开进度条，进度条上左右快退快进、上下切换到右侧操作按钮，点按播放暂停键切换播放，快速双击刷新当前视频流，菜单键打开导航"
+    }
+
+    private func restorePlaybackFocus() {
+        if model.playback.playbackError != nil {
+            requestPlaybackRecoveryFocus()
+        } else {
+            model.hidePlayerProgress()
+            requestFeedFocus(preferProgressWhenVisible: false)
+        }
+    }
+
+    private func requestFeedFocus(
+        preferProgressWhenVisible: Bool = false
+    ) {
+        feedFocusRequestGeneration &+= 1
+        let generation = feedFocusRequestGeneration
+        if model.playback.playbackError != nil {
+            requestPlaybackRecoveryFocus()
+            return
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard
+                generation == feedFocusRequestGeneration,
+                !sidePanelVisible,
+                !showLogin,
+                !navigationVisible,
+                model.playback.playbackError == nil
+            else {
+                return
+            }
+            if let focused, isActionRailTarget(focused) {
+                return
+            }
+            if model.isFeedContentVisible {
+                focused = preferProgressWhenVisible && model.progressVisible
+                    ? .progress
+                    : .playback
+                channelActionFocused = false
+            } else if model.channelMessage != nil {
+                focused = .playback
+                channelActionFocused = true
+            }
+            resetFocus(in: preferredFocusNamespace)
+        }
+    }
+
+    private func scheduleBufferingIndicator(_ buffering: Bool) {
+        bufferingIndicatorTask?.cancel()
+        bufferingIndicatorTask = nil
+        guard buffering, model.playback.playbackError == nil else {
+            withAnimation(.easeOut(duration: 0.14)) {
+                showBufferingIndicator = false
+            }
+            return
+        }
+        bufferingIndicatorTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard
+                !Task.isCancelled,
+                model.playback.isBuffering,
+                model.playback.playbackError == nil
+            else {
+                return
+            }
+            withAnimation(.easeOut(duration: 0.14)) {
+                showBufferingIndicator = true
+            }
+        }
+    }
+
+    private func handlePlaybackErrorChange(_ error: String?) {
+        guard error != nil else {
+            playbackRecoveryFocused = nil
+            if !sidePanelVisible {
+                requestFeedFocus()
+            }
+            return
+        }
+        bufferingIndicatorTask?.cancel()
+        showBufferingIndicator = false
+        focused = .playback
+        model.hidePlayerProgress()
+        requestPlaybackRecoveryFocus()
+    }
+
+    private func requestPlaybackRecoveryFocus() {
+        guard
+            model.playback.playbackError != nil,
+            !sidePanelVisible,
+            !showLogin,
+            !navigationVisible
+        else {
+            return
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard
+                model.playback.playbackError != nil,
+                !sidePanelVisible,
+                !showLogin,
+                !navigationVisible
+            else {
+                return
+            }
+            playbackRecoveryFocused = .retry
+            resetFocus(in: preferredFocusNamespace)
+        }
+    }
+
+    private func handlePlayPauseCommand() {
+        guard
+            model.current != nil,
+            model.playback.playbackError == nil
+        else {
+            return
+        }
+        let action = playPauseRouter.action(
+            forPressAt: ProcessInfo.processInfo.systemUptime
+        )
+        switch action {
+        case .togglePlayback:
+            model.togglePlayback()
+            showPlaybackFeedback(
+                model.isPlaying
+                    ? PlaybackFeedback(
+                        symbol: "play.fill",
+                        title: "正在播放"
+                    )
+                    : PlaybackFeedback(
+                        symbol: "pause.fill",
+                        title: "已暂停"
+                    )
+            )
+        case .refreshRecommendations:
+            // The first press already toggled playback. Restore it before a
+            // double press is interpreted as refresh rather than play/pause.
+            model.togglePlayback()
+            clearPlaybackFeedback()
+            Task {
+                await model.refreshCurrentPlaybackPage()
+            }
+        }
+    }
+
+    private func clearPlaybackFeedback() {
+        playbackFeedbackTask?.cancel()
+        playbackFeedbackTask = nil
+        withAnimation(.easeIn(duration: 0.12)) {
+            playbackFeedback = nil
+        }
+    }
+
+    private func showPlaybackFeedback(_ feedback: PlaybackFeedback) {
+        playbackFeedbackTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) {
+            playbackFeedback = feedback
+        }
+        playbackFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(2_400))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.16)) {
+                playbackFeedback = nil
+            }
+        }
+    }
+
+    private func activateCurrentContent() {
+        guard model.current != nil else { return }
+        revealPlaybackControls()
+    }
+
+    private func revealPlaybackControls() {
+        guard !model.progressVisible else { return }
+        clearProgressHint()
+        model.showPlayerProgress()
+        focused = .progress
+        progressFocusTask?.cancel()
+        progressFocusTask = Task { @MainActor in
+            await Task.yield()
+            guard
+                !Task.isCancelled,
+                model.progressVisible,
+                !sidePanelVisible,
+                !showLogin,
+                !navigationVisible,
+                focused == nil
+                    || focused == .playback
+                    || focused == .progress
+            else {
+                return
+            }
+            focused = .progress
+            progressFocusTask = nil
+        }
+    }
+
+    private func returnToVideo(showHint: Bool) {
+        cancelPendingHorizontalTap()
+        progressFocusTask?.cancel()
+        progressFocusTask = nil
+        if activeHoldDirection != nil {
+            endHorizontalHold()
+        }
+        model.hidePlayerProgress()
+        focused = .playback
+        if showHint {
+            showProgressHint()
+        }
+    }
+
+    private func handleActionRailMenu() {
+        blockNavigationReopen()
+        returnToVideo(showHint: true)
+    }
+
+    private func focusEventually(_ target: TVFocusTarget) {
+        DispatchQueue.main.async {
+            guard
+                !sidePanelVisible,
+                !showLogin,
+                !navigationVisible,
+                model.playback.playbackError == nil
+            else {
+                return
+            }
+            if isActionRailTarget(target) {
+                lastActionRailTarget = target
+            }
+            focused = target
+        }
+    }
+
+    private func autoHideProgress() {
+        guard
+            model.progressVisible,
+            model.playback.isPlaying,
+            focused == .progress || focused == .playback,
+            !progressTouchActive,
+            activeHoldDirection == nil,
+            !sidePanelVisible,
+            !showLogin,
+            !navigationVisible
+        else {
+            return
+        }
+        cancelPendingHorizontalTap()
+        progressFocusTask?.cancel()
+        progressFocusTask = nil
+        focused = .playback
+        Task { @MainActor in
+            await Task.yield()
+            guard
+                model.progressVisible,
+                model.playback.isPlaying
+            else {
+                return
+            }
+            model.hidePlayerProgress()
+            showProgressHint()
+        }
+    }
+
+    private func showProgressHint() {
+        progressHintTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) {
+            progressHint = "上下键切换视频"
+        }
+        progressHintTask = Task { @MainActor in
+            let milliseconds = Int(
+                ShortsProgressTiming.hintSeconds * 1_000
+            )
+            try? await Task.sleep(for: .milliseconds(milliseconds))
+            guard !Task.isCancelled else { return }
+            clearProgressHint()
+        }
+    }
+
+    private func clearProgressHint() {
+        progressHintTask?.cancel()
+        progressHintTask = nil
+        withAnimation(.easeIn(duration: 0.14)) {
+            progressHint = nil
+        }
+    }
+
+    private func handleProgressMove(_ direction: MoveCommandDirection) {
+        guard !progressTouchActive else { return }
+        switch direction {
+        case .left:
+            focused = .progress
+            queueHorizontalTap(direction: .previous)
+        case .right:
+            focused = .progress
+            queueHorizontalTap(direction: .next)
+        case .up:
+            focusActionRailFromProgress(.more)
+        case .down:
+            focused = .progress
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleProgressPanBegan() {
+        guard model.progressVisible, focused == .progress else { return }
+        // Match QvPlayer's web transport: dragging previews the value and
+        // commits one absolute seek only after the gesture ends.
+        progressTouchActive = true
+        progressPanStartTime = model.playback.currentTime
+        progressPanPreviewTime = model.playback.currentTime
+        cancelPendingHorizontalTap()
+        seekFeedbackTask?.cancel()
+        seekFeedbackTask = nil
+        seekFeedback = nil
+        if activeHoldDirection != nil {
+            endHorizontalHold()
+        }
+        model.playerProgressInteractionDidBegin()
+    }
+
+    private func handleProgressPanChanged(_ translation: CGFloat) {
+        guard
+            progressTouchActive,
+            model.progressVisible,
+            focused == .progress,
+            progressTrackWidth > 0
+        else {
+            return
+        }
+        let playbackDuration = model.playback.duration
+        let duration = playbackDuration.isFinite && playbackDuration > 0
+            ? playbackDuration
+            : (model.current?.duration ?? 0)
+        guard duration.isFinite, duration > 0, let progressPanStartTime else {
+            return
+        }
+        let targetTime = PlaybackScrubber.seekTarget(
+            startTime: progressPanStartTime,
+            horizontalTranslation: Double(translation),
+            trackWidth: Double(progressTrackWidth),
+            duration: duration,
+            sensitivity: PlaybackScrubber.tvOSDragSensitivity
+        )
+        progressPanPreviewTime = targetTime
+        focused = .progress
+        model.playerProgressUserInteracted()
+    }
+
+    private func handleProgressPanEnded(commit: Bool) {
+        guard progressTouchActive else { return }
+        let targetTime = progressPanPreviewTime
+        let startTime = progressPanStartTime
+        progressTouchActive = false
+        progressPanStartTime = nil
+        progressPanPreviewTime = nil
+        focused = .progress
+        model.playerProgressInteractionDidEnd()
+        guard
+            commit,
+            let targetTime,
+            let startTime,
+            PlaybackScrubber.shouldCommit(
+                startTime: startTime,
+                targetTime: targetTime
+            )
+        else {
+            return
+        }
+        model.playback.seek(to: targetTime)
+    }
+
+    private func focusActionRailFromProgress(_ target: TVFocusTarget) {
+        guard isActionRailTarget(target) else { return }
+        lastActionRailTarget = target
+        cancelPendingHorizontalTap()
+        focused = target
+        model.hidePlayerProgress()
+        focusEventually(target)
+    }
+
+    private func handleMenuExit() {
+        if showMore {
+            closeMorePanel()
+            return
+        }
+        if showComments {
+            blockNavigationReopen()
+            withAnimation(.easeInOut(duration: 0.22)) {
+                showComments = false
+            }
+            return
+        }
+        if showAuthor {
+            closeAuthorPanel()
+            return
+        }
+        if model.progressVisible {
+            blockNavigationReopen()
+            returnToVideo(showHint: true)
+            return
+        }
+        if focused == .author
+            || focused == .like
+            || focused == .collect
+            || focused == .comments
+            || focused == .more {
+            blockNavigationReopen()
+            returnToVideo(showHint: true)
+            return
+        }
+        if presentationMode == .authorPlayback {
+            onExitRoot?()
+            return
+        }
+        if model.playback.playbackError != nil {
+            onShowNavigation()
+            return
+        }
+        guard ProcessInfo.processInfo.systemUptime >= navigationReopenBlockedUntil else {
+            return
+        }
+        onShowNavigation()
+    }
+
+    private func blockNavigationReopen() {
+        navigationReopenBlockedUntil = ProcessInfo.processInfo.systemUptime + 0.35
+    }
+
+    private func openAuthorPanel(_ item: FeedItem) {
+        model.hidePlayerProgress()
+        prefetchAuthorPanelData(for: item)
+        if uiState.authorPanelCache?.matches(item) != true {
+            let seed = presentationMode == .authorPlayback
+                ? model.authorPlaybackPanelSeed
+                : nil
+            uiState.authorPanelCache = TVAuthorPanelCache(
+                item: item,
+                initialWorks: seed?.items ?? [],
+                initialCursor: seed?.cursor ?? "0",
+                initialHasMore: seed?.hasMore ?? false,
+                profile: item.author.hasExtendedProfile
+                    ? item.author.profile()
+                    : nil
+            )
+        }
+        authorPanelItem = item
+        authorPanelActivation &+= 1
+        focused = .playback
+        withAnimation(.easeInOut(duration: 0.22)) {
+            showAuthor = true
+        }
+    }
+
+    private func prefetchAuthorPanelData(for item: FeedItem) {
+        let cache: TVAuthorPanelCache
+        if let existing = uiState.authorPanelCache,
+           existing.matches(item) {
+            cache = existing
+        } else {
+            uiState.authorPanelCache?.worksPrefetchTask?.cancel()
+            uiState.authorPanelCache?.profilePrefetchTask?.cancel()
+            let seed = presentationMode == .authorPlayback
+                ? model.authorPlaybackPanelSeed
+                : nil
+            cache = TVAuthorPanelCache(
+                item: item,
+                initialWorks: seed?.items ?? [],
+                initialCursor: seed?.cursor ?? "0",
+                initialHasMore: seed?.hasMore ?? false,
+                profile: item.author.hasExtendedProfile
+                    ? item.author.profile()
+                    : nil
+            )
+            uiState.authorPanelCache = cache
+        }
+
+        if !cache.worksLoaded, cache.worksPrefetchTask == nil {
+            cache.worksPrefetchTask = Task { @MainActor [weak model, weak cache] in
+                guard let model, let cache else { return }
+                let page = try? await model.fetchAuthorWorks(
+                    for: item,
+                    cursor: "0"
+                )
+                guard
+                    uiState.authorPanelCache === cache,
+                    let page
+                else {
+                    cache.worksPrefetchTask = nil
+                    return
+                }
+                cache.pager.accept(page)
+                cache.worksLoaded = true
+                cache.worksPrefetchTask = nil
+            }
+        }
+
+        if !cache.profileLoaded, cache.profilePrefetchTask == nil {
+            cache.profilePrefetchTask = Task { @MainActor [weak model, weak cache] in
+                guard let model, let cache else { return }
+                let profile = try? await model.fetchAuthorProfile(for: item)
+                guard uiState.authorPanelCache === cache else {
+                    cache.profilePrefetchTask = nil
+                    return
+                }
+                if let profile {
+                    cache.profile = profile.mergingFallback(item.author)
+                    cache.profileLoaded = true
+                }
+                cache.profilePrefetchTask = nil
+            }
+        }
+    }
+
+    private func closeAuthorPanel() {
+        blockNavigationReopen()
+        if presentationMode == .feed {
+            model.endAuthorPlayback()
+        }
+        focused = nil
+        withAnimation(.easeInOut(duration: 0.22)) {
+            showAuthor = false
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(440))
+            guard
+                !showAuthor,
+                !sidePanelVisible,
+                !navigationVisible,
+                !showLogin
+            else {
+                return
+            }
+            model.hidePlayerProgress()
+            // Returning from the scoped author player can leave the covered
+            // root's FocusState logically on .playback while tvOS no longer
+            // considers that pre-cover focus node active. Recreate only the
+            // transparent full-screen focus surface so the final focus
+            // handoff has a fresh target.
+            playbackFocusSurfaceGeneration &+= 1
+            try? await Task.sleep(for: .milliseconds(80))
+            guard
+                !showAuthor,
+                !sidePanelVisible,
+                !navigationVisible,
+                !showLogin
+            else {
+                return
+            }
+            focused = .playback
+            resetFocus(in: preferredFocusNamespace)
+        }
+    }
+
+    private func closeMorePanel() {
+        blockNavigationReopen()
+        withAnimation(.easeInOut(duration: 0.22)) {
+            showMore = false
+        }
+    }
+
+    private func handleDirectionalPressBegan(_ type: UIPress.PressType) {
+        guard
+            model.progressVisible,
+            focused == .progress,
+            !progressTouchActive
+        else {
+            return
+        }
+        switch type {
+        case .leftArrow:
+            queueHorizontalTap(direction: .previous)
+        case .rightArrow:
+            queueHorizontalTap(direction: .next)
+        default:
+            break
+        }
+    }
+
+    private func handleDirectionalHoldBegan(_ type: UIPress.PressType) {
+        guard
+            model.progressVisible,
+            focused == .progress,
+            !progressTouchActive
+        else {
+            return
+        }
+        switch type {
+        case .leftArrow:
+            beginHorizontalHold(.previous)
+        case .rightArrow:
+            beginHorizontalHold(.next)
+        default:
+            break
+        }
+    }
+
+    private func handleDirectionalPressEnded(_ type: UIPress.PressType, didHold: Bool) {
+        if didHold {
+            endHorizontalHold()
+            return
+        }
+    }
+
+    private func handleActionRailMove(
+        from source: TVFocusTarget,
+        direction: MoveCommandDirection
+    ) {
+        let routeDirection: TVMoveDirection
+        switch direction {
+        case .up:
+            routeDirection = .up
+        case .down:
+            routeDirection = .down
+        case .left:
+            routeDirection = .left
+        case .right:
+            pinActionRailFocus(source)
+            return
+        default:
+            pinActionRailFocus(source)
+            return
+        }
+
+        guard let target = focusRouter.move(
+            from: source,
+            direction: routeDirection,
+            progressVisible: model.progressVisible
+        ) else {
+            pinActionRailFocus(source)
+            return
+        }
+        if target == .playback {
+            returnToVideo(showHint: false)
+        } else {
+            applyExplicitFocus(target)
+        }
+    }
+
+    private func applyExplicitFocus(_ target: TVFocusTarget) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+            guard
+                !showComments,
+                !showAuthor,
+                !showMore,
+                !showLogin,
+                !navigationVisible
+            else {
+                return
+            }
+            if isActionRailTarget(target) {
+                lastActionRailTarget = target
+            }
+            focused = target
+        }
+    }
+
+    private func pinActionRailFocus(_ target: TVFocusTarget) {
+        DispatchQueue.main.async {
+            guard
+                !showComments,
+                !showAuthor,
+                !showMore,
+                !showLogin,
+                !navigationVisible
+            else {
+                return
+            }
+            focused = target
+        }
+    }
+
+    private func isActionRailTarget(_ target: TVFocusTarget) -> Bool {
+        switch target {
+        case .author, .like, .collect, .comments, .more:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func beginHorizontalHold(_ direction: FeedDirection) {
+        guard model.progressVisible, focused == .progress else { return }
+        focused = .progress
+        cancelPendingHorizontalTap()
+        activeHoldDirection = direction
+        holdSpeed = HoldSeekSpeed()
+        model.playerProgressInteractionDidBegin()
+        model.beginSeekHold(direction, speed: holdSpeed.value)
+        showHoldFeedback(direction: direction, speed: holdSpeed.value)
+        holdCycleTask?.cancel()
+        holdCycleTask = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(650))
+                guard !Task.isCancelled, activeHoldDirection == direction else { return }
+                holdSpeed.advance()
+                model.beginSeekHold(direction, speed: holdSpeed.value)
+                showHoldFeedback(direction: direction, speed: holdSpeed.value)
+            }
+        }
+    }
+
+    private func endHorizontalHold() {
+        guard activeHoldDirection != nil else { return }
+        holdCycleTask?.cancel()
+        holdCycleTask = nil
+        activeHoldDirection = nil
+        model.endSeekHold()
+        focused = .progress
+        model.playerProgressInteractionDidEnd()
+        seekFeedbackTask?.cancel()
+        seekFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.14)) {
+                seekFeedback = nil
+            }
+        }
+    }
+
+    private func handlePlaybackSurfaceMove(
+        _ direction: MoveCommandDirection
+    ) {
+        guard !model.progressVisible else { return }
+        switch direction {
+        case .up:
+            advanceShort(.previous)
+        case .down:
+            advanceShort(.next)
+        case .left, .right:
+            let routeDirection: TVMoveDirection = direction == .left
+                ? .left
+                : .right
+            guard let target = ShortsVideoFocusRouter.destination(
+                for: routeDirection,
+                scope: presentationMode == .authorPlayback
+                    ? .authorOnly
+                    : .standard,
+                lastActionRailTarget: lastActionRailTarget
+            ) else {
+                return
+            }
+            if isActionRailTarget(target) {
+                lastActionRailTarget = target
+            }
+            focused = target
+        @unknown default:
+            focused = .playback
+        }
+    }
+
+    private func queueHorizontalTap(direction: FeedDirection) {
+        guard model.progressVisible, focused == .progress else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if pendingHorizontalDirection == direction,
+           now - lastQueuedHorizontalAt < 0.08 {
+            return
+        }
+        lastQueuedHorizontalAt = now
+        if pendingHorizontalDirection == direction {
+            pendingHorizontalTapCount = min(pendingHorizontalTapCount + 1, 8)
+        } else {
+            pendingHorizontalDirection = direction
+            pendingHorizontalTapCount = 1
+        }
+        model.playerProgressUserInteracted()
+        horizontalTapTask?.cancel()
+        horizontalTapTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(310))
+            guard
+                !Task.isCancelled,
+                activeHoldDirection == nil,
+                !progressTouchActive,
+                model.playback.playbackError == nil
+            else {
+                return
+            }
+            guard
+                focused == .progress,
+                model.progressVisible
+            else {
+                cancelPendingHorizontalTap()
+                return
+            }
+            let steps = max(pendingHorizontalTapCount, 1)
+            let interval = direction == .next
+                ? ShortsRemoteRouter.seekInterval
+                : -ShortsRemoteRouter.seekInterval
+            pendingHorizontalDirection = nil
+            pendingHorizontalTapCount = 0
+            horizontalTapTask = nil
+            seek(by: interval * Double(steps))
+        }
+    }
+
+    private func cancelPendingHorizontalTap() {
+        horizontalTapTask?.cancel()
+        horizontalTapTask = nil
+        pendingHorizontalDirection = nil
+        pendingHorizontalTapCount = 0
+        lastQueuedHorizontalAt = 0
+    }
+
+    private func showHoldFeedback(direction: FeedDirection, speed: Float) {
+        let prefix = direction == .next ? "快进" : "快退"
+        withAnimation(.easeOut(duration: 0.1)) {
+            seekFeedback = "\(Int(speed))× \(prefix)"
+        }
+    }
+
+    private func advanceShort(_ direction: FeedDirection) {
+        guard !pagingLocked else { return }
+        pagingLocked = true
+        model.advance(direction)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            focused = .playback
+            pagingLocked = false
+        }
+    }
+
+    private func seek(by seconds: Double) {
+        guard seconds != 0 else { return }
+        model.seek(by: seconds)
+        model.playerProgressUserInteracted()
+        focused = .progress
+        let prefix = seconds < 0 ? "快退" : "快进"
+        let time = FeedFormatting.duration(model.playback.currentTime)
+        withAnimation(.easeOut(duration: 0.12)) {
+            seekFeedback = "\(prefix) \(Int(abs(seconds))) 秒 · \(time)"
+        }
+        seekFeedbackTask?.cancel()
+        seekFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1_400))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.16)) {
+                seekFeedback = nil
+            }
+        }
+    }
+}
+
+private enum TVPlaybackChromeMetrics {
+    static let metadataTopPadding: CGFloat = 26
+    static let metadataProgressLift: CGFloat = 136
+}
+
+private enum TVProgressChromeMetrics {
+    static let trackHeight: CGFloat = 8
+    static let focusedTrackHeight: CGFloat = 10
+    static let trackHorizontalInset: CGFloat = 12
+    static let trackVerticalInset: CGFloat = 12
+    static let frameHeight: CGFloat = 34
+    static let thumbSize: CGFloat = 14
+    static let statusSpacing: CGFloat = 16
+    static let bottomPadding: CGFloat = 32
+}
+
+private struct TVProgressFocusButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        TVProgressFocusButtonBody(configuration: configuration)
+    }
+}
+
+private struct TVProgressFocusButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        configuration.label
+            .background {
+                Capsule()
+                    .fill(
+                        isFocused
+                            ? Color.white.opacity(0.1)
+                            : Color.clear
+                    )
+            }
+            .overlay {
+                Capsule()
+                    .strokeBorder(
+                        Color.white.opacity(isFocused ? 0.92 : 0),
+                        lineWidth: 2
+                    )
+            }
+            .scaleEffect(
+                isFocused ? 1.006 : 1,
+                anchor: .center
+            )
+            .shadow(
+                color: isFocused ? .white.opacity(0.26) : .clear,
+                radius: 10
+            )
+            .focusEffectDisabled()
+            .animation(.easeOut(duration: 0.14), value: isFocused)
+            .opacity(configuration.isPressed ? 0.92 : 1)
+    }
+}
+
+private struct TVPlaybackFocusButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Color.clear)
+            .focusEffectDisabled()
+            .opacity(configuration.isPressed ? 0.999 : 1)
+    }
+}
+
+private struct TVFocusableCapsuleStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        TVFocusableCapsuleBody(configuration: configuration)
+    }
+}
+
+private struct TVFocusableCapsuleBody: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        configuration.label
+            .font(.system(size: TVDesign.bodySize, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 32)
+            .frame(minWidth: 210, minHeight: 72)
+            .background(
+                isFocused ? Color.white.opacity(0.24) : Color.white.opacity(0.1),
+                in: Capsule()
+            )
+            .overlay {
+                Capsule().tvStrokeInside(
+                    isFocused ? Color.white : Color.white.opacity(0.12),
+                    lineWidth: isFocused ? 3 : 1
+                )
+            }
+            .scaleEffect(isFocused ? 1.06 : 1)
+            .shadow(color: isFocused ? .white.opacity(0.28) : .clear, radius: 14)
+            .focusEffectDisabled()
+            .animation(.easeOut(duration: 0.15), value: isFocused)
+    }
+}

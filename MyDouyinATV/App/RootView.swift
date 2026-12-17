@@ -1,3 +1,4 @@
+import DouTV
 import SwiftUI
 
 private enum Destination: Hashable {
@@ -36,33 +37,27 @@ private enum Destination: Hashable {
 struct RootView: View {
     @State private var selection = Destination.home
 
+    @State private var showDouTV = false
+    @State private var returnDestination = Destination.home
+
     var body: some View {
-        if #available(tvOS 18.0, *) {
-            TabView(selection: $selection) {
-                ForEach(Destination.menu, id: \.self) { destination in
-                    Tab(destination.title, systemImage: destination.icon, value: destination) {
-                        NavigationStack { destination.content }
-                    }
+        TabView(selection: $selection) {
+            ForEach(Destination.menu, id: \.self) { destination in
+                Tab(destination.title, systemImage: destination.icon, value: destination) {
+                    NavigationStack { destination.content }
                 }
             }
-            .tabViewStyle(.sidebarAdaptable)
-        } else {
-            NavigationSplitView {
-                List(Destination.menu, id: \.self) { destination in
-                    Button {
-                        selection = destination
-                    } label: {
-                        HStack {
-                            Label(destination.title, systemImage: destination.icon)
-                            Spacer()
-                            if selection == destination { Image(systemName: "checkmark") }
-                        }
-                    }
-                }
-            } detail: {
-                NavigationStack { selection.content }
-                    .id(selection)
-            }
+        }
+        .tabViewStyle(.sidebarAdaptable)
+        .onChange(of: selection) { previous, current in
+            guard current == .platform(.douyin) else { return }
+            returnDestination = previous
+            showDouTV = true
+        }
+        .fullScreenCover(isPresented: $showDouTV, onDismiss: {
+            selection = returnDestination
+        }) {
+            DouTVScreen()
         }
     }
 }

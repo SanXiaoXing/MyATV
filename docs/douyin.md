@@ -1,59 +1,35 @@
-# 抖音模块
+# MyATV 内置 DouTV
 
-## 当前状态
+Build 6 使用 [DouTV 0.2.49 / 51](https://github.com/qitiandashengsunwukong/DouTV/tree/2556698cde59520e34b67b95580cf38ff4ead938) 的 tvOS 实现，要求 tvOS 18 或更新版本。旧抖音页面、网络客户端、账号和播放器已移除。
 
-抖音入口直接请求平台，不使用原项目的 Go 内核、外部服务或本地样例兜底。实现参考 [原项目客户端](../MyDouyin-main/internal/dy/client.go) 和 [原项目扫码流程](../MyDouyin-main/internal/core/mode_douyin.go)。
+## 使用
 
-在当前 Windows 环境中使用普通访客 HTTP 请求检查了三条路径。推荐返回 HTTP 200 和空响应，视频搜索返回 2483 并要求登录，扫码入口未取得可用 JSON。以上仅为网络探测，未在 tvOS 上运行应用。当前不能确认获取真实作品、完成扫码或起播。原项目的网页执行环境和请求签名逻辑尚未迁移，网页接口有变动或需要平台验证时，应用会提示错误。
+- 主侧栏选择「抖音」进入推荐。首页可直接进入推荐、关注、直播、搜索、消息或个人页。「我的」与「设置」中的抖音账号入口也进入该个人页。
+- 在推荐流中上下切换作品，按播放键暂停或继续。按遥控器返回键逐层关闭浮窗并打开 DouTV 侧栏。选择底部「返回 MyATV」离开抖音。
+- 首次登录选择侧栏顶部的「登录抖音」，在个人页选择登录，用手机抖音扫描电视二维码并确认。如果平台要求额外验证，在电视上完成短信验证。退出账号请使用个人页中的退出登录。
+- 原生登录无需手动打开网站。只读内容请求和部分直播功能沿用上游的隐藏 WebKit 组件，使用非公开 tvOS 接口，系统更新可能影响可用性。
 
-## 网页兼容性和实测
+## 代码与维护
 
-原 iOS 版的 NativeReverseBridge 依赖 WKWebView。该组件没有公开的 tvOS 实现。复测原生扫码入口返回 HTTP 200 和 HTML，无法直接当作二维码数据。另有手动启动的独立网页实验，未移植网页风控签名。
-
-### tvOS 27 网页登录实验
-
-在「抖音 → 账号 → 网页登录（实验）」中启动。使用 Swift 参考 [tvOSBrowser 的运行时加载方式](https://github.com/jvanakker/tvOSBrowser/blob/master/_Project/Browser/BrowserWebView.m)。该功能使用非公开系统接口，只面向个人签名实验。系统版本变化可能导致无法加载或应用崩溃。当前未在 Apple TV 真机验证。
-
-1. 首次打开时测试系统能否创建临时网页窗口。若运行时不可用，应可返回原生账号页，其他平台不受影响。
-2. 确认地址为抖音站点。若网页提供登录按钮，选择「使用指针」，方向键移动，确认点击，返回键退出指针模式。若网页显示二维码，使用抖音 App 扫码确认。
-3. 检查网页个人页是否显示本人账号。再选择「网页首页」检查同一会话中的内容。页面加载完成不代表已经登录。网页可能出现不受应用控制的推荐和直播入口。
-4. 关闭窗口后再次打开，检查临时登录状态是否已释放。网页会话使用独立的非持久化存储，不导出凭据。原生账号状态、推荐、关注、收藏和播放器不会自动使用该会话。
-
-抖音热搜使用独立的无登录会话，读取公开的词条、热度和榜单更新时间。实测榜单接口返回 50 行，客户端再去重并过滤直播相关词。热搜词跳转视频搜索时仍可能要求登录。榜单数据与个性化推荐独立，不能用于判断视频可播放。
-
-## 入口与操作
-
-- 首页抖音栏和抖音独立页分别加载推荐。搜索输入关键词后选择视频或用户，用户结果进入作者作品页。
-- 用户可从「我的」「设置」或抖音页进入账号管理。未登录时可从关注、收藏和加载失败页面打开扫码窗口。扫码期间使用独立临时会话，确认身份后写入系统钥匙串。退出时清理会话并重建列表。
-- 选择视频进入全屏。上下切换，播放键暂停或继续，确认显示操作栏。作者主页可打开其他作品。返回键先关闭操作栏，再退出播放器。
-- 只读关注和收藏。不包含直播、图文、写入互动、评论和跨设备历史。
-
-## 代码分工
-
-| 文件 | 内容 |
+| 位置 | 用途 |
 | --- | --- |
-| DouyinClient.swift | 构建网页请求、隔离会话、检查重定向 |
-| DouyinPage.swift | 解析列表、过滤非点播条目、去重、分页 |
-| DouyinAccount.swift | 二维码、授权轮询、身份验证、登录恢复和退出 |
-| Shared/Web/ | 手动加载 WebKit、网页导航、临时会话与遥控器指针 |
-| DouyinView.swift | 推荐、搜索、作者、关注、收藏与错误恢复 |
-| DouyinTrends.swift、DouyinTrendsView.swift | 公开热搜、热度、搜索入口 |
-| DouyinPlayer.swift | AVPlayer、地址失败切换、遥控器操作、播放生命周期 |
+| MyDouyinATV/Features/Douyin/DouTVEntry.swift | 宿主首页和账号入口 |
+| Vendor/DouTV/Sources | tvOS 页面、登录、请求、播放器、直播、个人内容库及互动 |
+| Vendor/DouTVCore | 上游核心 Swift 包与测试 |
+| Vendor/AppleTVWebViewKit | 上游固定的 [MIT 依赖](https://github.com/leeguooooo/AppleTVWebViewKit/tree/a20561cd3a150d98f216fe5955d57c2499f7eab8) |
 
-## 离线检查
+上游应用入口由 DouTVScreen 代替，宿主保留自己的包名、图标和系统侧栏。TVAppRootView 和 TVRootView 接受初始页面并提供回到宿主的路径，TVAboutScreen 显示所集成的上游版本。未替换宿主全局 URL 缓存，也未放开整个应用的网络传输安全设置。模块沿用上游在本机 UserDefaults 保存会话的方式，不导入旧版钥匙串或 Mac 登录态。
 
-在具备 Swift 编译器的环境中，从仓库根目录运行。测试不发起网络请求，也不需要真实账号。
+同步时对照上游 project-tv.yml 的 tvOS 源码清单，保留本地适配和许可证。源码见 [GPL-3.0](../Vendor/DouTV/LICENSE) 和 [NOTICE](../Vendor/DouTV/NOTICE)。只在个人设备签名验证，尚未发布。
+
+## 检查
+
+在项目根目录运行 `bash scripts/check-macos.sh`。另外可在 Vendor/DouTV 下运行以下命令，替换为本机可用的 tvOS 模拟器 ID。
 
 ```sh
-src=MyDouyinATV/Features/Douyin
-swiftc "$src/DouyinPage.swift" "$src/DouyinClient.swift" "$src/DouyinTrends.swift" Tests/DouyinChecks.swift -o /tmp/MyDouyinATVChecks
-/tmp/MyDouyinATVChecks
+xcodebuild -scheme DouTV -destination "platform=tvOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO test
 ```
 
-## 真机待验收
+2026-12-17，使用临时诊断构建在「客厅」Apple TV 4K 第三代观察到二维码图片可解码、手机扫码和确认成功。重启后恢复登录，个人资料与内容库有数据。没有记录登录凭据。未主动发布评论、发送弹幕、点赞、收藏或更改关注。
 
-1. 访客推荐可用时能够播放，接口为空时显示提示，红果和人人视频仍可操作。
-2. 扫码刷新和取消不会保存会话。手机确认后核对用户身份，重启验证恢复，退出确认私有列表不可见。
-3. 搜索视频和用户，进入作者页并翻页。用真实账号检查关注和收藏。确认不出现直播条目。
-4. 连续上下切换视频，检查声音互斥、竖屏比例、首尾边界和翻页。中途退出及切后台后无后台起播。
-5. 网络中断后重试，验证无响应、需要登录和确实没有结果三种状态。
+推荐流真机诊断确认当前视频存在、播放器正在播放且播放进度超过 0.5 秒。最终 Release 已移除诊断启动路径，并在同一台设备上覆盖安装、启动，设备报告 0.1.0（6）。DouTVCore 共 58 项通过，DouTV 模拟器测试 59 项通过、9 项跳过。短信二次验证、全部直播及互动路径仍待逐项验收。

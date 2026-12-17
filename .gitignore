@@ -3,3 +3,9 @@
 
 # 参考项目源码
 MyDouyin-main/
+
+# Local Xcode and Swift package state
+xcuserdata/
+.swiftpm/
+.build/
+*.xcodeproj/project.xcworkspace/

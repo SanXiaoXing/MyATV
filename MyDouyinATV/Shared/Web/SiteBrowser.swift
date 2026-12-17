@@ -27,11 +27,6 @@ struct SiteBrowser: View {
                         Button("重新加载本集") {
                             if let onReload { onReload() } else { session.open(page) }
                         }
-                    } else {
-                        Button("登录页") { session.open(.profile) }
-                        if session.webView != nil {
-                            Button("网页首页") { session.open(.home) }
-                        }
                     }
                     if session.webView != nil {
                         Button("使用指针") { pointer = true }
@@ -73,10 +68,6 @@ struct SiteBrowser: View {
                 Spacer()
                 Text("网页实验仅在支持 WebKit 的设备上可用。")
                 Spacer()
-            }
-            if case .profile = page {
-                Text("临时网页会话 · 关闭后清除 · 不同步到原生账号")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 22)

@@ -20,7 +20,7 @@ check() {
 }
 
 src=MyDouyinATV/Features
-check DouyinChecks "$src/Douyin/"{DouyinPage,DouyinClient,DouyinTrends}.swift
+swift test --package-path Vendor/DouTVCore --scratch-path "$work/DouTVCore"
 check HongguoChecks "$src/Hongguo/"{HongguoClient,HongguoProgress}.swift
 check VODChecks MyDouyinATV/Core/Models/VOD.swift "$src/TVBox/"{TVBoxClient,BoxXML}.swift
 

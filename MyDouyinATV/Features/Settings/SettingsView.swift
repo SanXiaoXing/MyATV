@@ -19,7 +19,7 @@ struct SettingsView: View {
             .frame(width: 560, alignment: .leading)
             List {
                 Section("账号") {
-                    NavigationLink("抖音账号") { DouyinAccountView() }
+                    DouTVEntry("抖音账号", .profile)
                 }
                 Section("影视") {
                     Toggle("红果自动播放下一集", isOn: $autoplay)

@@ -13,7 +13,7 @@ struct HomeView: View {
                     Text("影视续看").font(.headline)
                     VODShelf(items: vod.recent.map(\.item), resume: true)
                 }
-                DouyinResults(source: .feed, title: "抖音", home: true)
+                DouTVShelf()
                 HongguoRanking(rank: .hot, home: true)
                 HStack {
                     Label("人人视频", systemImage: "film").font(.headline)

@@ -4,10 +4,6 @@
 
 | 作品 ID | 图片 |
 | --- | --- |
-| douyin-0 | [查看照片](https://images.unsplash.com/photo-1442512595331-e89e73853f31) |
-| douyin-1 | [查看照片](https://images.unsplash.com/photo-1552674605-db6ffd4facb5) |
-| douyin-2 | [查看照片](https://images.unsplash.com/photo-1473116763249-2faaef81ccda) |
-| douyin-3 | [查看照片](https://images.unsplash.com/photo-1519608487953-e999c86e7455) |
 | hongguo-0 | [查看照片](https://images.unsplash.com/photo-1519501025264-65ba15a82390) |
 | hongguo-1 | [查看照片](https://images.unsplash.com/photo-1470252649378-9c29740c9fa8) |
 | hongguo-2 | [查看照片](https://images.unsplash.com/photo-1517842645767-c639042777db) |

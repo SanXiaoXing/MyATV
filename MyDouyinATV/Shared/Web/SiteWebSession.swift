@@ -9,19 +9,16 @@ final class SiteWebSession: NSObject, ObservableObject {
     private var timeout: Task<Void, Never>?
 
     enum Page {
-        case profile, home, hongguo(URL), renren(URL)
+        case hongguo(URL), renren(URL)
 
         var url: URL? {
             switch self {
-            case .profile: return URL(string: "https://www.douyin.com/user/self")
-            case .home: return URL(string: "https://www.douyin.com/")
             case .hongguo(let url), .renren(let url): return url
             }
         }
 
         func allows(_ url: URL) -> Bool {
             switch self {
-            case .profile, .home: return DouyinClient.allowed(url)
             case .renren:
                 return url.scheme == "https" && url.host == "mh.yichengwlkj.com" &&
                     url.user == nil && url.password == nil && (url.port == nil || url.port == 443)
@@ -76,7 +73,6 @@ final class SiteWebSession: NSObject, ObservableObject {
         webView = nil
     }
 
-    // Keep login inside the visible website. No login cookies or page contents are exported.
     @objc(webView:decidePolicyForNavigationAction:decisionHandler:)
     func decide(_ view: UIView, action: NSObject, completion: @escaping (Int) -> Void) {
         guard action.responds(to: NSSelectorFromString("request")),

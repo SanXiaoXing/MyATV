@@ -8,7 +8,7 @@ struct LibraryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 42) {
                 PageTitle(title: "我的追剧", subtitle: "追剧和观看进度保存在当前 Apple TV")
-                NavigationLink("抖音账号") { DouyinAccountView() }
+                DouTVEntry("抖音账号", .profile)
                 if !library.hongguo.isEmpty {
                     Text("红果短剧").font(.headline)
                     HongguoShelf(items: library.hongguo)

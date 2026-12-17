@@ -1,5 +1,7 @@
 # MyDouyinATV 项目检查
 
+> 以下为接入 DouTV 前的历史记录。Build 6 的抖音实现、测试和部署情况见[抖音模块](douyin.md)。
+
 2026-12-17 按[首版需求](requirements.md)检查。范围为 Swift 应用、独立测试和 Xcode 工程。参考目录 MyDouyin-main 不参加构建。当前没有 Xcode 编译结果或 tvOS 27 真机通过记录。
 
 ## 构建结论

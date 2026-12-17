@@ -1,44 +1,51 @@
 // !$*UTF8*$!
 {
- archiveVersion = 1;
- classes = {};
- objectVersion = 77;
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
 	objects = {
 
-/* Begin PBXProject section */
-		A00000000000000000000001 = {
-			isa = PBXProject;
-			attributes = { LastUpgradeCheck = 1600; };
-			buildConfigurationList = A00000000000000000000012;
-			developmentRegion = "zh-Hans";
-			knownRegions = (
-				"zh-Hans",
-				Base,
-			);
-			mainGroup = A00000000000000000000002;
-			productRefGroup = A00000000000000000000003;
-			preferredProjectObjectVersion = 77;
-			projectDirPath = "";
-			projectRoot = "";
-			targets = (
-				A00000000000000000000004,
-			);
+/* Begin PBXBuildFile section */
+		B00000000000000000000003 /* DouTV in Frameworks */ = {isa = PBXBuildFile; productRef = B00000000000000000000002 /* DouTV */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A00000000000000000000006 /* MyDouyinATV.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MyDouyinATV.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		A00000000000000000000005 /* MyDouyinATV */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = MyDouyinATV;
+			sourceTree = "<group>";
 		};
-/* End PBXProject section */
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A00000000000000000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B00000000000000000000003 /* DouTV in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		A00000000000000000000002 = {
 			isa = PBXGroup;
 			children = (
-				A00000000000000000000005,
-				A00000000000000000000003,
+				A00000000000000000000005 /* MyDouyinATV */,
+				A00000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
 		};
-		A00000000000000000000003 = {
+		A00000000000000000000003 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A00000000000000000000006,
+				A00000000000000000000006 /* MyDouyinATV.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -46,148 +53,170 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		A00000000000000000000004 = {
+		A00000000000000000000004 /* MyDouyinATV */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = A00000000000000000000015;
+			buildConfigurationList = A00000000000000000000015 /* Build configuration list for PBXNativeTarget "MyDouyinATV" */;
 			buildPhases = (
-				A00000000000000000000007,
-				A00000000000000000000008,
-				A00000000000000000000009,
+				A00000000000000000000007 /* Sources */,
+				A00000000000000000000008 /* Frameworks */,
+				A00000000000000000000009 /* Resources */,
 			);
-			buildRules = ();
-			dependencies = ();
+			buildRules = (
+			);
+			dependencies = (
+			);
 			fileSystemSynchronizedGroups = (
-				A00000000000000000000005,
+				A00000000000000000000005 /* MyDouyinATV */,
 			);
 			name = MyDouyinATV;
+			packageProductDependencies = (
+				B00000000000000000000002 /* DouTV */,
+			);
 			productName = MyDouyinATV;
-			productReference = A00000000000000000000006;
+			productReference = A00000000000000000000006 /* MyDouyinATV.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
 
-/* Begin PBXFileSystemSynchronizedRootGroup section */
-		A00000000000000000000005 = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = MyDouyinATV;
-			sourceTree = "<group>";
+/* Begin PBXProject section */
+		A00000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = A00000000000000000000012 /* Build configuration list for PBXProject "MyDouyinATV" */;
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = A00000000000000000000002;
+			packageReferences = (
+				B00000000000000000000001 /* XCLocalSwiftPackageReference "Vendor/DouTV" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A00000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A00000000000000000000004 /* MyDouyinATV */,
+			);
 		};
-/* End PBXFileSystemSynchronizedRootGroup section */
-
-/* Begin PBXFileReference section */
-		A00000000000000000000006 = {
-			isa = PBXFileReference;
-			explicitFileType = wrapper.application;
-			includeInIndex = 0;
-			path = MyDouyinATV.app;
-			sourceTree = BUILT_PRODUCTS_DIR;
-		};
-/* End PBXFileReference section */
-
-/* Begin PBXSourcesBuildPhase section */
-		A00000000000000000000007 = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = ();
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-/* End PBXSourcesBuildPhase section */
-
-/* Begin PBXFrameworksBuildPhase section */
-		A00000000000000000000008 = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = ();
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-/* End PBXFrameworksBuildPhase section */
+/* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		A00000000000000000000009 = {
+		A00000000000000000000009 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (
+			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXSourcesBuildPhase section */
+		A00000000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
 /* Begin XCBuildConfiguration section */
-		A00000000000000000000010 = {
+		A00000000000000000000010 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				SDKROOT = appletvos;
-				TVOS_DEPLOYMENT_TARGET = 17.0;
 				CLANG_ENABLE_MODULES = YES;
+				SDKROOT = appletvos;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				TVOS_DEPLOYMENT_TARGET = 18.0;
 			};
 			name = Debug;
 		};
-		A00000000000000000000011 = {
+		A00000000000000000000011 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				SDKROOT = appletvos;
-				TVOS_DEPLOYMENT_TARGET = 17.0;
 				CLANG_ENABLE_MODULES = YES;
+				SDKROOT = appletvos;
 				SWIFT_COMPILATION_MODE = wholemodule;
+				TVOS_DEPLOYMENT_TARGET = 18.0;
 			};
 			name = Release;
 		};
-		A00000000000000000000013 = {
+		A00000000000000000000013 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = MyDouyinATV;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = local.mydouyin.atv;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "appletvos appletvsimulator";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 3;
-				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
 			name = Debug;
 		};
-		A00000000000000000000014 = {
+		A00000000000000000000014 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = MyDouyinATV;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = local.mydouyin.atv;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "appletvos appletvsimulator";
+				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 3;
-				SWIFT_COMPILATION_MODE = wholemodule;
 			};
 			name = Release;
 		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		A00000000000000000000012 = {
+		A00000000000000000000012 /* Build configuration list for PBXProject "MyDouyinATV" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				A00000000000000000000010,
-				A00000000000000000000011,
+				A00000000000000000000010 /* Debug */,
+				A00000000000000000000011 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		A00000000000000000000015 = {
+		A00000000000000000000015 /* Build configuration list for PBXNativeTarget "MyDouyinATV" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				A00000000000000000000013,
-				A00000000000000000000014,
+				A00000000000000000000013 /* Debug */,
+				A00000000000000000000014 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		B00000000000000000000001 /* XCLocalSwiftPackageReference "Vendor/DouTV" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Vendor/DouTV;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		B00000000000000000000002 /* DouTV */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B00000000000000000000001 /* XCLocalSwiftPackageReference "Vendor/DouTV" */;
+			productName = DouTV;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
-	rootObject = A00000000000000000000001;
+	rootObject = A00000000000000000000001 /* Project object */;
 }
