@@ -1,3 +1,5 @@
+import Combine
+import UIKit
 import SwiftUI
 
 @MainActor
@@ -35,7 +37,7 @@ final class SiteWebSession: NSObject, ObservableObject {
 
     func readRenren(_ script: String, completion: @escaping (String) -> Void) {
         let selector = NSSelectorFromString("evaluateJavaScript:completionHandler:")
-        guard case .renren = initialPage, let view = webView, view.responds(to: selector),
+        guard case .renren? = initialPage, let view = webView, view.responds(to: selector),
               view.responds(to: NSSelectorFromString("URL")),
               let url = view.value(forKey: "URL") as? URL, initialPage?.allows(url) == true else { return }
         let callback: @convention(block) (AnyObject?, NSError?) -> Void = { [weak self, weak view] result, _ in

@@ -32,6 +32,7 @@ private struct BoxResults: View {
     @State private var items: [VODTitle] = []
     @State private var categories: [BoxCategory] = []
     @State private var revision = UUID()
+    @State private var completed: UUID?
     @State private var loading = false
     @State private var error: String?
     @State private var page = 1
@@ -84,6 +85,7 @@ private struct BoxResults: View {
         }
         .task(id: revision) {
             let current = revision
+            guard completed != current else { return }
             loading = true
             error = nil
             do {
@@ -102,6 +104,7 @@ private struct BoxResults: View {
                 let additions = result.items.filter { ids.insert($0.id).inserted }
                 items.append(contentsOf: additions)
                 more = result.more && !additions.isEmpty && action != .home
+                completed = current
             } catch {
                 guard current == revision, !Task.isCancelled else { return }
                 self.error = error.localizedDescription

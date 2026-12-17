@@ -20,6 +20,13 @@ struct VODLine: Identifiable {
     let id: Int
     let name: String
     let episodes: [VODEpisode]
+
+    func next(after current: VODEpisode) -> VODEpisode? {
+        guard let index = episodes.firstIndex(where: { $0.id == current.id }),
+              episodes.indices.contains(index + 1) else { return nil }
+        let next = episodes[index + 1]
+        return next.id == current.id + 1 ? next : nil
+    }
 }
 
 struct VODDetail {

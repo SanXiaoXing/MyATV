@@ -32,6 +32,10 @@ enum VODChecks {
         </video></list></rss>
         """.utf8)
         let root = try TVBoxClient.object(xml)
+        for action in [BoxAction.search("test"), .category("1"), .detail("7")] {
+            let request = try TVBoxClient.request(sub.sites[0], action)
+            precondition(request.query?.contains("ac=videolist") == true)
+        }
         let page = try TVBoxClient.decode(root, site: sub.sites[0], page: 1)
         precondition(page.categories.count == 1 && page.more && page.items[0].key == "7")
         let row = (root["list"] as! [BoxJSON])[0]
@@ -44,6 +48,9 @@ enum VODChecks {
         let record = VODRecord(item: page.items[0], line: "B", lineID: 1, index: 0, episodeName: "第一集", seconds: 40)
         precondition(record.locate(in: lines)?.1.value == "c")
         precondition(record.locate(in: info) == nil)
+        let route = lines.lines[0]
+        precondition(route.next(after: route.episodes[0])?.value == "b")
+        precondition(route.next(after: route.episodes[1]) == nil)
         let t4 = sub.sites[2]
         let search = try TVBoxClient.request(t4, .search("飞行 A+B"))
         let query = URLComponents(url: search, resolvingAgainstBaseURL: false)!.queryItems!

@@ -1,5 +1,6 @@
 import AVKit
 import Combine
+import AVFoundation
 import SwiftUI
 
 struct VODPlayer: View {
@@ -18,7 +19,7 @@ struct VODPlayer: View {
         let current = start
         VODEpisodePlayer(item: item, start: current) {
             guard start.id == current.id else { return }
-            let next = current.line.episodes.first { $0.id == current.episode.id + 1 }
+            let next = current.line.next(after: current.episode)
             vod.update(item, line: current.line, episode: next)
             if autoplay, let next {
                 start = VODStart(line: current.line, episode: next, seconds: 0)

@@ -137,14 +137,20 @@ struct RenrenView: View {
         }
         .background {
             if loading {
+                let requestID = revision
                 RenrenReader(url: RenrenCatalog.home, channel: channel, script: RenrenCatalog.cards) { raw in
+                    guard requestID == revision, loading else { return true }
                     let results = RenrenCatalog.parse(raw)
                     guard !results.isEmpty else { return false }
                     items = results
                     if channel == "精选" { vod.cache(results) }
                     loading = false
                     return true
-                } failure: { error = $0; loading = false }
+                } failure: { message in
+                    guard requestID == revision, loading else { return }
+                    error = message
+                    loading = false
+                }
                 .id(revision)
             }
         }

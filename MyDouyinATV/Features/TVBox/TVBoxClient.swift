@@ -100,13 +100,14 @@ enum TVBoxClient {
             throw VODError.message("无效的站点地址。")
         }
         var fields: [String: String] = [:]
+        let listAction = site.type == 0 ? "videolist" : "detail"
         switch action {
         case .home: if site.type == 4 { fields["filter"] = "true" }
-        case .category(let key): fields = ["ac": "detail", "t": key, "pg": String(page)]
+        case .category(let key): fields = ["ac": listAction, "t": key, "pg": String(page)]
         case .search(let text):
             fields = ["wd": text]
-            if site.type != 4 { fields["ac"] = "detail"; fields["pg"] = String(page) }
-        case .detail(let id): fields = ["ac": "detail", "ids": id]
+            if site.type != 4 { fields["ac"] = listAction; fields["pg"] = String(page) }
+        case .detail(let id): fields = ["ac": listAction, "ids": id]
         case .play(let line, let value): fields = ["flag": line, "play": value]
         }
         if site.type == 4 && !site.extend.isEmpty { fields["extend"] = site.extend }
@@ -173,13 +174,14 @@ enum TVBoxClient {
                 let title = parts.count == 2 ? String(parts[0]) : "第 \(n + 1) 集"
                 guard !value.isEmpty, !excluded(title), !value.lowercased().contains(".m3u?"),
                       !value.lowercased().hasSuffix(".m3u") else { return nil }
-                return VODEpisode(id: n, name: title, value: value)
+                return VODEpisode(id: n, name: title.isEmpty ? "第 \(n + 1) 集" : title, value: value)
             }
             if !episodes.isEmpty { lines.append(VODLine(id: index, name: name, episodes: episodes)) }
         }
         guard !lines.isEmpty else { throw VODError.message("该条目没有可用的点播线路。") }
         let summary = string(row["vod_content"]).replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-        return VODDetail(summary: summary.replacingOccurrences(of: "&amp;", with: "&"), lines: lines)
+        return VODDetail(summary: summary.replacingOccurrences(of: "&amp;", with: "&")
+            .trimmingCharacters(in: .whitespacesAndNewlines), lines: lines)
     }
 
     static func detail(_ site: BoxSite, item: VODTitle) async throws -> VODDetail {

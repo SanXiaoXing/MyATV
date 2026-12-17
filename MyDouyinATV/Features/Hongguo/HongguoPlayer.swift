@@ -1,5 +1,6 @@
 import AVKit
 import Combine
+import AVFoundation
 import SwiftUI
 
 struct HongguoPlayer: View {

@@ -35,7 +35,7 @@ struct VODDetailView: View {
                         if item.isRenren { Button("官网播放") { web = true } }
                     }
                     if let detail {
-                        if let record, let (line, episode) = record.locate(in: detail) {
+                        if let record, let (line, episode) = record.locate(in: detail), route == line.id {
                             Button("续播 · \(episode.name) · \(record.clock)") {
                                 playing = VODStart(line: line, episode: episode, seconds: record.seconds)
                             }
